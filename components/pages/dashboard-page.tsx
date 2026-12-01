@@ -32,7 +32,7 @@ const CATEGORY_COLORS: Record<string, string> = {
   Hospitality: "var(--chart-2)",
   Security: "var(--chart-3)",
   Events: "var(--chart-4)",
-  Healthcare: "var(--chart-5)",
+  Healthcare: "var(--primary)",
   Driving: "var(--chart-3)",
   Cleaning: "var(--chart-4)",
   Admin: "var(--muted-foreground)",

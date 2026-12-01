@@ -26,6 +26,23 @@ function attendedLabel(s: ShiftProps) {
   return `${approved.filter((e) => attended(e)).length}/${approved.length} attended`
 }
 
+// "Fri 27 Nov" (with the year when it isn't this year)
+function dayLabel(date?: string) {
+  if (!date) return ""
+  const d = new Date(`${date}T12:00`)
+  if (Number.isNaN(d.getTime())) return date
+  const sameYear = d.getFullYear() === new Date().getFullYear()
+  return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", ...(sameYear ? {} : { year: "numeric" }) })
+}
+
+// address plus postcode, without repeating the postcode when the address already contains it
+function placeLabel(s: ShiftProps) {
+  const pc = (s.shiftPostCode ?? "").toUpperCase()
+  const loc = s.shiftLocation ?? ""
+  const squash = (v: string) => v.replace(/\s+/g, "").toUpperCase()
+  return !pc || squash(loc).includes(squash(pc)) ? loc : [loc, pc].filter(Boolean).join(", ")
+}
+
 export function ShiftsPage({
   setPage,
   onEdit,
@@ -59,7 +76,7 @@ export function ShiftsPage({
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return shifts.filter((s) => {
+    const list = shifts.filter((s) => {
       const matchesStatus = status === "All" || s.status === status
       const matchesSearch =
         !q ||
@@ -67,6 +84,13 @@ export function ShiftsPage({
           .filter(Boolean)
           .some((field) => String(field).toLowerCase().includes(q))
       return matchesStatus && matchesSearch
+    })
+    // open shifts first, soonest at the top; then closed ones, most recent first
+    const key = (s: ShiftProps) => `${s.shiftDate ?? ""}T${s.clockIn ?? ""}`
+    return list.sort((a, b) => {
+      const aOpen = a.status === "active", bOpen = b.status === "active"
+      if (aOpen !== bOpen) return aOpen ? -1 : 1
+      return aOpen ? key(a).localeCompare(key(b)) : key(b).localeCompare(key(a))
     })
   }, [shifts, search, status])
 
@@ -167,21 +191,24 @@ export function ShiftsPage({
                 {filtered.map((s) => (
                   <tr key={s.id} className="transition-colors hover:bg-muted/30">
                     <td className="px-4 py-3">
-                      <p className="text-xs font-bold text-foreground">{s.client || "Untitled"}</p>
+                      <p className="text-sm font-semibold text-foreground">{s.client || "Untitled"}</p>
                       <p className="text-xs text-muted-foreground">{s.category}</p>
                     </td>
                     <td className="px-4 py-3">
                       <p className="flex items-center gap-1 text-xs text-muted-foreground">
-                        <MapPin size={11} /> {s.shiftLocation}, {s.shiftPostCode}
+                        <MapPin size={11} className="shrink-0" /> {placeLabel(s)}
                       </p>
                     </td>
                     <td className="px-4 py-3">
-                      <p className="text-foreground">{s.shiftDate}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {s.clockIn} - {s.clockOut}
+                      <p className="whitespace-nowrap text-foreground">{dayLabel(s.shiftDate)}</p>
+                      <p className="text-xs tabular-nums text-muted-foreground">
+                        {s.clockIn}–{s.clockOut}
                       </p>
                     </td>
-                    <td className="px-4 py-3 font-semibold text-foreground">£{(s.shiftPay ?? 0).toFixed(2)}</td>
+                    <td className="px-4 py-3 tabular-nums">
+                      <p className="font-semibold text-foreground">£{(s.hourlyRate ?? 0).toFixed(2)}/h</p>
+                      <p className="text-xs text-muted-foreground">£{(s.shiftPay ?? 0).toFixed(2)} per worker</p>
+                    </td>
                     <td className="px-4 py-3">
                       <span className="flex items-center gap-1.5 text-foreground">
                         <Users size={14} className="text-muted-foreground" />
