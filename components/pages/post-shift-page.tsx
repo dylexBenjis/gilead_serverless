@@ -318,6 +318,8 @@ export function PostShiftPage({
     needed: editShift ? editShift.number_of_needed_employee : 1,
     status: editShift?.status ?? "active",
     breaktime: editShift?.breakMinutes ?? 30,
+    // new shifts default to an unpaid break; older shifts (no setting saved) were paid
+    breakPaid: editShift ? editShift.breakPaid !== false : false,
     notes: editShift?.notes ?? "",
   })
 
@@ -328,7 +330,9 @@ export function PostShiftPage({
 
   const minutes = shiftMinutes(form.startTime, form.endTime)
   const hours = round2(minutes / 60)
-  const payPerWorker = round2(Number(form.rate || 0) * hours)
+  const unpaidBreak = form.breakPaid ? 0 : Number(form.breaktime) || 0
+  const paidMins = Math.max(0, minutes - unpaidBreak)
+  const payPerWorker = round2((Number(form.rate || 0) * paidMins) / 60)
   const totalCost = round2(payPerWorker * Number(form.needed || 0))
   const timeChanged =
     !editShift || form.date !== editShift.shiftDate || form.startTime !== editShift.clockIn || form.endTime !== editShift.clockOut
@@ -343,6 +347,7 @@ export function PostShiftPage({
     if (!form.startTime) e.startTime = "Pick a start time"
     if (!form.endTime) e.endTime = "Pick an end time"
     if (form.startTime && form.endTime && form.startTime === form.endTime) e.endTime = "End time must differ from the start"
+    else if (minutes && unpaidBreak >= minutes) e.breaktime = "The unpaid break is as long as the shift"
     // workers only see shifts that haven't started, so a new or re-timed shift must start in the future
     if (form.date && form.startTime && timeChanged && (!editShift || editShift.status === "active")) {
       if (new Date(`${form.date}T${form.startTime}`).getTime() <= Date.now()) {
@@ -371,10 +376,11 @@ export function PostShiftPage({
       clockOut: form.endTime,
       regularHours: hours,
       hourlyRate: rate,
-      shiftPay: round2(rate * hours),
+      shiftPay: round2((rate * paidMins) / 60), // exact minutes, less any unpaid break
       number_of_needed_employee: Number(form.needed),
       status: form.status as ShiftProps["status"],
       breakMinutes: Number(form.breaktime),
+      breakPaid: Number(form.breaktime) === 0 ? true : form.breakPaid,
       yearWeek: calculateYearWeek(form.date),
       yearMonth: calculateYearMonth(form.date),
       userId: editShift?.userId ?? [],
@@ -456,17 +462,53 @@ export function PostShiftPage({
             >
               <input type="time" className={inputCls} value={form.endTime} onChange={(e) => set("endTime", e.target.value)} />
             </Field>
-            <Field label="Break">
-              <select className={inputCls} value={form.breaktime} onChange={(e) => set("breaktime", Number(e.target.value))}>
-                {[0, 20, 30, 45, 60].map((m) => (
-                  <option key={m} value={m}>
-                    {m === 0 ? "No break" : m === 60 ? "1 hour" : `${m} minutes`}
-                  </option>
-                ))}
-              </select>
+            <Field
+              label="Break"
+              error={errors.breaktime}
+              hint={
+                Number(form.breaktime) === 0
+                  ? undefined
+                  : form.breakPaid
+                    ? "Paid: workers are paid for the whole shift."
+                    : "Unpaid: taken off the pay and the hours worked."
+              }
+            >
+              <div className="flex gap-2">
+                <select
+                  className={cn(inputCls, "min-w-0 flex-1")}
+                  value={form.breaktime}
+                  onChange={(e) => set("breaktime", Number(e.target.value))}
+                  aria-label="Break length"
+                >
+                  {[0, 15, 20, 30, 45, 60].map((m) => (
+                    <option key={m} value={m}>
+                      {m === 0 ? "No break" : m === 60 ? "1 hour" : `${m} minutes`}
+                    </option>
+                  ))}
+                </select>
+                {Number(form.breaktime) > 0 && (
+                  <div className="flex shrink-0 rounded-xl border border-input bg-background p-1" role="radiogroup" aria-label="Is the break paid?">
+                    {([false, true] as const).map((paid) => (
+                      <button
+                        key={String(paid)}
+                        type="button"
+                        role="radio"
+                        aria-checked={form.breakPaid === paid}
+                        onClick={() => set("breakPaid", paid)}
+                        className={cn(
+                          "rounded-lg px-3 text-sm font-semibold transition-colors",
+                          form.breakPaid === paid ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {paid ? "Paid" : "Unpaid"}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </Field>
-            <Field label="Shift length">
-              <div className={cn(inputCls, "bg-muted/50 text-muted-foreground")}>{minutes ? formatDuration(minutes) : "Set the times"}</div>
+            <Field label="Paid time" hint={minutes && unpaidBreak ? `${formatDuration(minutes)} shift less ${unpaidBreak} min unpaid break` : undefined}>
+              <div className={cn(inputCls, "bg-muted/50 text-muted-foreground")}>{minutes ? formatDuration(paidMins) : "Set the times"}</div>
             </Field>
           </Section>
 
@@ -554,6 +596,11 @@ export function PostShiftPage({
                   <dd className="text-muted-foreground">
                     {form.startTime && form.endTime ? `${form.startTime}–${form.endTime} · ${formatDuration(minutes)}` : "Times"}
                   </dd>
+                  {Number(form.breaktime) > 0 && (
+                    <dd className="text-muted-foreground">
+                      {form.breaktime} min break, {form.breakPaid ? "paid" : "unpaid"}
+                    </dd>
+                  )}
                 </div>
               </div>
               <div className="flex gap-3">
@@ -575,7 +622,7 @@ export function PostShiftPage({
                 <span>Total for the shift</span>
                 <span>{money(totalCost)}</span>
               </div>
-              <p className="mt-1 text-xs text-muted-foreground">Based on the scheduled hours. Timesheets pay the hours actually worked.</p>
+              <p className="mt-1 text-xs text-muted-foreground">Based on {minutes ? formatDuration(paidMins) : "the"} paid time. Timesheets pay the hours actually worked{unpaidBreak ? ", less the unpaid break" : ""}.</p>
             </div>
 
             {saveError && <p className="text-sm font-medium text-destructive">{saveError}</p>}

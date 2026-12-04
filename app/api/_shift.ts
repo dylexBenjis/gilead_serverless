@@ -27,6 +27,17 @@ export function shiftStart(shiftDate: string, clockIn: string) {
   return new Date(asIfUtc.getTime() - timeZoneOffsetMs(asIfUtc, SHIFT_TIMEZONE));
 }
 
+// Minutes of break that aren't paid (0 when the break is paid, or for older shifts saved before
+// breaks could be marked unpaid)
+export function unpaidBreakMinutes(shift: { breakMinutes?: number; breakPaid?: boolean }) {
+  return shift.breakPaid === false ? Math.max(0, shift.breakMinutes ?? 0) : 0;
+}
+
+// Time inside the scheduled hours → time that's paid
+export function paidMinutes(shift: { breakMinutes?: number; breakPaid?: boolean }, minutesInShift: number) {
+  return Math.max(0, minutesInShift - unpaidBreakMinutes(shift));
+}
+
 export function shiftEnd(shift: { shiftDate: string; clockIn: string; regularHours?: number }) {
   return new Date(shiftStart(shift.shiftDate, shift.clockIn).getTime() + (shift.regularHours ?? 0) * 60 * 60 * 1000);
 }

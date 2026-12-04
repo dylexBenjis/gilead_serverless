@@ -13,7 +13,7 @@
 //
 // Shifts close on their own 15 minutes after their scheduled end (the clock-out window),
 // checked whenever shifts are read, or straight away when an admin marks one completed.
-import { ShiftModel, attended, shiftEnd, shiftStart } from "./_shift";
+import { ShiftModel, attended, paidMinutes, shiftEnd, shiftStart } from "./_shift";
 import { closeShiftForWorkers, removeFromNextShifts } from "./_worker_shifts";
 import { describeShiftTime, notifyWorker } from "./_notify";
 
@@ -58,7 +58,7 @@ async function settleWorkers(shift: any, closeAt: Date, cancelled: boolean) {
       const outAt = out.getTime() < new Date(e.userClockIn).getTime() ? new Date(e.userClockIn) : out;
       set = {
         "approvedEmployee.$.userClockOut": outAt.toISOString(),
-        "approvedEmployee.$.userTotalWorkTime": countedMinutes(start, end, new Date(e.userClockIn), outAt),
+        "approvedEmployee.$.userTotalWorkTime": paidMinutes(shift, countedMinutes(start, end, new Date(e.userClockIn), outAt)),
         "approvedEmployee.$.autoClockOut": true,
         "approvedEmployee.$.attendance": "completed",
       };
@@ -69,8 +69,9 @@ async function settleWorkers(shift: any, closeAt: Date, cancelled: boolean) {
         // older clock-outs were saved without a total: fill it in
         ...(e.userTotalWorkTime == null
           ? {
-              "approvedEmployee.$.userTotalWorkTime": countedMinutes(
-                start, end, new Date(e.userClockIn), new Date(e.userClockOut),
+              "approvedEmployee.$.userTotalWorkTime": paidMinutes(
+                shift,
+                countedMinutes(start, end, new Date(e.userClockIn), new Date(e.userClockOut)),
               ),
             }
           : {}),

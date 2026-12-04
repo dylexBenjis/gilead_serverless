@@ -73,6 +73,7 @@ export async function GET(request: NextRequest) {
         const notes = [
           s.status === "cancelled" ? "Shift cancelled" : "",
           e.autoClockOut ? "Didn't clock out (clocked out automatically)" : "",
+          did && !e.adjusted && s.breakPaid === false && s.breakMinutes ? `${s.breakMinutes} min unpaid break deducted` : "",
           e.adjusted ? `Adjusted by ${e.adjusted.by}: ${e.adjusted.note}` : "",
         ].filter(Boolean);
         lines.push({

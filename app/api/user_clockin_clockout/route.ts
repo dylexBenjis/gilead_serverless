@@ -3,7 +3,7 @@
 import { NextRequest } from "next/server";
 import { connect_to_mongodb } from "../mongodb";
 import { corsJson as baseCorsJson, corsPreflight as baseCorsPreflight } from "../_cors";
-import { ShiftModel, shiftStart } from "../_shift";
+import { ShiftModel, shiftStart, paidMinutes } from "../_shift";
 import { describeDistance, distanceMeters, parseLocation, withinSite, CLOCKIN_RADIUS_M } from "../_geo";
 import { adminAuth } from "../firebase-admin";
 import { moveToPastShifts } from "../_worker_shifts";
@@ -134,7 +134,8 @@ export async function POST(request: NextRequest) {
     const clockedInAt = new Date(entry.userClockIn);
     const countedFrom = clockedInAt > start ? clockedInAt : start;
     const countedUntil = now < end ? now : end;
-    const userTotalWorkTime = Math.max(0, Math.floor((countedUntil.getTime() - countedFrom.getTime()) / 60000));
+    // an unpaid break comes off the total
+    const userTotalWorkTime = paidMinutes(shift, Math.max(0, Math.floor((countedUntil.getTime() - countedFrom.getTime()) / 60000)));
 
     const updateShift = await ShiftModel().updateOne(
       {

@@ -27,6 +27,8 @@ export const shiftSchema = z.object({
 
   // --- Break & Pay Calculations ---
   breakMinutes: z.number().min(0, 'Break minutes cannot be negative').default(0),
+  // false = unpaid: the break comes off the pay and the hours worked. Missing (older shifts) = paid
+  breakPaid: z.boolean().optional(),
   hourlyRate: z.number().positive('Hourly rate must be greater than 0'),
   regularHours: z.number().min(0).default(0),
   shiftPay: z.number().min(0).default(0),
