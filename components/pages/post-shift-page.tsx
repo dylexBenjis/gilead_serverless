@@ -1,7 +1,7 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
-import { CalendarClock, Check, CheckCircle2, Loader2, MapPin, PoundSterling, Plus, Search, StickyNote, Users, X } from "lucide-react"
+import { useEffect, useMemo, useState } from "react"
+import { CalendarClock, Check, Loader2, MapPin, PoundSterling, Plus, Search, StickyNote, Users, X } from "lucide-react"
 import { PortalTopbar } from "@/components/portal-topbar"
 import type { Page } from "@/components/portal-sidebar"
 import { cn } from "@/lib/utils"
@@ -58,6 +58,9 @@ const STATUS_LABELS: Record<ShiftProps["status"], string> = {
   cancelled: "Cancelled: workers are told not to attend",
 }
 const UK_POSTCODE = /^[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}$/i
+const US_ZIP = /^\d{5}(?:-?\d{4})?$/
+const isPostcode = (v: string) => UK_POSTCODE.test(v.trim()) || US_ZIP.test(v.trim())
+const POSTCODE_HELP = "Enter a full postcode or ZIP code, like L4 6UD or 78701"
 
 const round2 = (n: number) => Math.round(n * 100) / 100
 const money = (n: number) => `£${n.toFixed(2)}`
@@ -85,196 +88,201 @@ function calculateYearWeek(dateString: string) {
 }
 const calculateYearMonth = (d: string) => d.slice(0, 7)
 
-// ---- Postcode → address picker ----
+// ---- Address: pick a saved one, or type a new one (saved for next time when the shift is published) ----
 
-type AddressOption = { label: string; line: string; town: string }
-type Lookup =
-  | { state: "idle" }
-  | { state: "loading" }
-  | { state: "error"; message: string }
-  | { state: "done"; postcode: string; area: string; addresses: AddressOption[]; addressList: "ok" | "off" | "failed" }
+type SavedAddress = { id: string; location: string; postCode: string; client: string; useCount: number }
 
 function AddressPicker({
   postCode,
   location,
+  client,
+  onPick,
   onPostCode,
   onLocation,
   errors,
 }: {
   postCode: string
   location: string
+  client: string
+  onPick: (a: SavedAddress) => void
   onPostCode: (v: string) => void
   onLocation: (v: string) => void
   errors: Record<string, string>
 }) {
-  const [lookup, setLookup] = useState<Lookup>({ state: "idle" })
-  const [filter, setFilter] = useState("")
-  const lastLooked = useRef(postCode.trim().toUpperCase()) // don't re-look-up the saved postcode when editing
+  const [saved, setSaved] = useState<SavedAddress[] | null>(null)
+  const [query, setQuery] = useState("")
+  const [open, setOpen] = useState(false)
+  const [active, setActive] = useState(0)
+  const [removeError, setRemoveError] = useState<string | null>(null)
 
-  async function find(pc = postCode) {
-    const value = pc.trim()
-    if (!UK_POSTCODE.test(value)) {
-      setLookup({ state: "error", message: "Enter a full UK postcode, like L4 6UD." })
-      return
+  useEffect(() => {
+    fetch("/api/saved_addresses")
+      .then((r) => (r.ok ? r.json() : { addresses: [] }))
+      .then((d) => setSaved(d.addresses ?? []))
+      .catch(() => setSaved([]))
+  }, [])
+
+  // matches the search; with nothing typed, this client's addresses come first
+  const matches = useMemo(() => {
+    const list = saved ?? []
+    const q = query.trim().toLowerCase()
+    if (q) {
+      const words = q.split(/\s+/)
+      return list.filter((a) => {
+        const text = `${a.location} ${a.postCode} ${a.postCode.replace(/\s+/g, "")} ${a.client}`.toLowerCase()
+        return words.every((w) => text.includes(w))
+      })
     }
-    lastLooked.current = value.toUpperCase()
-    setLookup({ state: "loading" })
-    setFilter("")
-    try {
-      const res = await fetch(`/api/address_lookup?postcode=${encodeURIComponent(value)}`, { signal: AbortSignal.timeout(15_000) })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        setLookup({ state: "error", message: data.error ?? "Couldn't look up that postcode. Type the address instead." })
-        return
-      }
-      onPostCode(data.postcode) // tidy spacing and capitals, e.g. "l46ud" → "L4 6UD"
-      lastLooked.current = String(data.postcode).toUpperCase()
-      setLookup({ state: "done", ...data })
-    } catch {
-      setLookup({ state: "error", message: "Couldn't look up that postcode. Type the address instead." })
-    }
+    const c = client.trim().toLowerCase()
+    return c ? [...list].sort((a, b) => Number(b.client.toLowerCase() === c) - Number(a.client.toLowerCase() === c)) : list
+  }, [saved, query, client])
+
+  const isCurrent = (a: SavedAddress) =>
+    a.location === location && a.postCode.replace(/\s+/g, "") === postCode.replace(/\s+/g, "").toUpperCase()
+
+  function pick(a: SavedAddress) {
+    onPick(a)
+    setQuery("")
+    setOpen(false)
   }
 
-  // look up automatically once a complete postcode has been typed
-  useEffect(() => {
-    const value = postCode.trim()
-    if (!UK_POSTCODE.test(value) || value.toUpperCase() === lastLooked.current) return
-    const t = setTimeout(() => find(value), 500)
-    return () => clearTimeout(t)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [postCode])
+  async function remove(a: SavedAddress) {
+    setRemoveError(null)
+    const res = await fetch(`/api/saved_addresses?id=${encodeURIComponent(a.id)}`, { method: "DELETE" }).catch(() => null)
+    if (res?.ok) setSaved((list) => (list ?? []).filter((x) => x.id !== a.id))
+    else setRemoveError("Couldn't remove that address. Try again.")
+  }
 
-  const done = lookup.state === "done" ? lookup : null
-  const shown = useMemo(() => {
-    if (!done) return []
-    const q = filter.trim().toLowerCase()
-    return q ? done.addresses.filter((a) => a.label.toLowerCase().includes(q)) : done.addresses
-  }, [done, filter])
+  const hasSaved = (saved?.length ?? 0) > 0
 
   return (
     <>
-      <Field
-        label="Postcode"
-        error={errors.postCode ?? (lookup.state === "error" ? lookup.message : undefined)}
-        hint="Type the postcode first, then pick the address."
-        className="sm:col-span-2"
-      >
-        <div className="flex gap-2">
+      <div className="relative flex flex-col gap-1.5 sm:col-span-2">
+        <span className="text-sm font-medium text-foreground">Saved addresses</span>
+        <div className="relative">
+          <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
           <input
-            className={cn(inputCls, "max-w-48 uppercase")}
-            value={postCode}
+            className={cn(inputCls, "pl-9")}
+            value={query}
+            disabled={!hasSaved}
             onChange={(e) => {
-              onPostCode(e.target.value)
-              if (lookup.state !== "idle" && lookup.state !== "loading") setLookup({ state: "idle" })
+              setQuery(e.target.value)
+              setOpen(true)
+              setActive(0)
             }}
+            onFocus={() => setOpen(true)}
+            onBlur={() => setOpen(false)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault() // find the address, don't submit the form
-                find()
+              if (e.key === "ArrowDown") {
+                e.preventDefault()
+                setOpen(true)
+                setActive((i) => Math.min(i + 1, matches.length - 1))
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault()
+                setActive((i) => Math.max(i - 1, 0))
+              } else if (e.key === "Enter") {
+                e.preventDefault() // pick the address, don't submit the form
+                if (open && matches[active]) pick(matches[active])
+              } else if (e.key === "Escape") {
+                setOpen(false)
               }
             }}
-            placeholder="L4 6UD"
-            autoComplete="postal-code"
-            aria-label="Postcode"
+            placeholder={
+              saved === null
+                ? "Loading saved addresses…"
+                : hasSaved
+                  ? `Search ${saved.length} saved ${saved.length === 1 ? "address" : "addresses"} by street, postcode or client`
+                  : "No saved addresses yet. Addresses are saved when you publish a shift"
+            }
+            role="combobox"
+            aria-expanded={open}
+            aria-controls="saved-addresses"
+            aria-label="Saved addresses"
+            autoComplete="off"
           />
-          <button
-            type="button"
-            onClick={() => find()}
-            disabled={lookup.state === "loading"}
-            className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-border bg-background px-4 text-sm font-semibold text-foreground transition-colors hover:bg-muted disabled:opacity-60"
-          >
-            {lookup.state === "loading" ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
-            Find address
-          </button>
         </div>
-      </Field>
 
-      {done && (
-        <div className="flex flex-col gap-3 sm:col-span-2">
-          <p className="flex items-center gap-2 text-sm text-foreground">
-            <CheckCircle2 size={16} className="text-[var(--success)]" />
-            <span className="font-semibold">{done.postcode}</span>
-            {done.area && <span className="text-muted-foreground">· {done.area}</span>}
-          </p>
-
-          {done.addresses.length > 0 ? (
-            <div className="overflow-hidden rounded-xl border border-border">
-              <div className="flex items-center justify-between gap-3 border-b border-border bg-muted/50 px-3 py-2">
-                <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  {done.addresses.length} {done.addresses.length === 1 ? "address" : "addresses"}: pick one
-                </span>
-                {done.addresses.length > 8 && (
-                  <input
-                    type="search"
-                    value={filter}
-                    onChange={(e) => setFilter(e.target.value)}
-                    placeholder="Filter, e.g. house number"
-                    className="w-48 rounded-lg border border-input bg-background px-2.5 py-1 text-xs outline-none focus:border-ring"
-                    aria-label="Filter addresses"
-                  />
+        {open && hasSaved && (
+          <ul
+            id="saved-addresses"
+            role="listbox"
+            className="absolute left-0 right-0 top-full z-20 mt-1 max-h-72 overflow-y-auto rounded-xl border border-border bg-popover py-1 shadow-lg"
+          >
+            {matches.map((a, i) => (
+              <li
+                key={a.id}
+                role="option"
+                aria-selected={i === active}
+                onMouseDown={(e) => e.preventDefault()} // keep focus so the click lands
+                onMouseEnter={() => setActive(i)}
+                onClick={() => pick(a)}
+                className={cn(
+                  "group flex cursor-pointer items-center gap-3 px-3 py-2.5 text-sm",
+                  i === active ? "bg-muted" : "",
                 )}
-              </div>
-              <ul className="max-h-64 overflow-y-auto" role="listbox" aria-label="Addresses at this postcode">
-                {shown.map((a) => {
-                  const selected = location === a.label
-                  return (
-                    <li key={a.label}>
-                      <button
-                        type="button"
-                        role="option"
-                        aria-selected={selected}
-                        onClick={() => onLocation(a.label)}
-                        className={cn(
-                          "flex w-full items-center justify-between gap-3 border-b border-border px-3 py-2.5 text-left text-sm last:border-b-0 transition-colors",
-                          selected ? "bg-primary/10 font-semibold text-foreground" : "text-foreground hover:bg-muted",
-                        )}
-                      >
-                        <span className="min-w-0">
-                          {a.line}
-                          {a.town && <span className="text-muted-foreground">, {a.town}</span>}
-                        </span>
-                        {selected && <Check size={16} className="shrink-0 text-primary" />}
-                      </button>
-                    </li>
-                  )
-                })}
-                {shown.length === 0 && <li className="px-3 py-3 text-sm text-muted-foreground">No address matches “{filter}”.</li>}
-              </ul>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
-              <span className="min-w-0 flex-1">
-                {done.addressList === "off"
-                  ? "The address list isn't switched on yet, so type the address below."
-                  : done.addressList === "failed"
-                    ? "The address list couldn't load just now. Type the address below."
-                    : "No addresses listed for this postcode. Type the address below."}
-              </span>
-              {done.area && !location && (
+              >
+                <MapPin size={15} className="shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium text-foreground">{a.location}</span>
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {a.postCode}
+                    {a.client && ` · ${a.client}`}
+                    {a.useCount > 1 && ` · used ${a.useCount} times`}
+                  </span>
+                </span>
+                {isCurrent(a) && <Check size={16} className="shrink-0 text-primary" />}
                 <button
                   type="button"
-                  onClick={() => onLocation(done.area)}
-                  className="rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    remove(a)
+                  }}
+                  className="shrink-0 rounded-md p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-destructive focus:opacity-100 group-hover:opacity-100"
+                  aria-label={`Remove ${a.location} from saved addresses`}
+                  title="Remove from saved addresses"
                 >
-                  Use “{done.area}”
+                  <X size={14} />
                 </button>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+              </li>
+            ))}
+            {matches.length === 0 && (
+              <li className="px-3 py-3 text-sm text-muted-foreground">
+                No saved address matches “{query}”. Type it below as a new address.
+              </li>
+            )}
+          </ul>
+        )}
+        {removeError ? (
+          <span className="text-xs font-medium text-destructive">{removeError}</span>
+        ) : (
+          <span className="text-xs text-muted-foreground">
+            Pick one to fill in the postcode and address, or type a new address below.
+          </span>
+        )}
+      </div>
+
+      <Field label="Postcode / ZIP code" error={errors.postCode} className="sm:col-span-2">
+        <input
+          className={cn(inputCls, "max-w-48 uppercase")}
+          value={postCode}
+          onChange={(e) => onPostCode(e.target.value)}
+          placeholder="78701"
+          autoComplete="postal-code"
+          aria-label="Postcode"
+        />
+      </Field>
 
       <Field
         label="Address"
         error={errors.location}
-        hint="Workers see this on the shift. Fills in when you pick an address; you can still edit it."
+        hint="Workers see this on the shift. New addresses are saved for next time when you publish."
         className="sm:col-span-2"
       >
         <input
           className={inputCls}
           value={location}
           onChange={(e) => onLocation(e.target.value)}
-          placeholder="e.g. Ward 4, University Hospital, Clifford Bridge Road, Coventry"
+          placeholder="e.g. 1100 Congress Ave, Austin, TX"
           autoComplete="street-address"
         />
       </Field>
@@ -328,8 +336,8 @@ export function PostShiftPage({
   function validate() {
     const e: Record<string, string> = {}
     if (!form.client.trim()) e.client = "Enter the client"
-    if (!form.postCode.trim()) e.postCode = "Enter the postcode"
-    else if (!UK_POSTCODE.test(form.postCode.trim())) e.postCode = "Enter a full UK postcode, like L4 6UD"
+    if (!form.postCode.trim()) e.postCode = "Enter the postcode or ZIP code"
+    else if (!isPostcode(form.postCode)) e.postCode = POSTCODE_HELP
     if (!form.location.trim()) e.location = "Pick an address or type one"
     if (!form.date) e.date = "Pick a date"
     if (!form.startTime) e.startTime = "Pick a start time"
@@ -423,6 +431,11 @@ export function PostShiftPage({
             <AddressPicker
               postCode={form.postCode}
               location={form.location}
+              client={form.client}
+              onPick={(a) => {
+                setForm((f) => ({ ...f, postCode: a.postCode, location: a.location, client: f.client.trim() ? f.client : a.client }))
+                setErrors(({ postCode: _p, location: _l, client: _c, ...rest }) => rest)
+              }}
               onPostCode={(v) => set("postCode", v)}
               onLocation={(v) => set("location", v)}
               errors={errors}
@@ -527,7 +540,9 @@ export function PostShiftPage({
                   <dt className="sr-only">Where</dt>
                   <dd className="font-semibold text-foreground">{form.client || "Client"}</dd>
                   <dd className="break-words text-muted-foreground">
-                    {[form.location, form.postCode.toUpperCase()].filter(Boolean).join(", ") || "Address"}
+                    {(form.postCode && form.location.toUpperCase().includes(form.postCode.trim().toUpperCase())
+                      ? form.location
+                      : [form.location, form.postCode.toUpperCase()].filter(Boolean).join(", ")) || "Address"}
                   </dd>
                 </div>
               </div>

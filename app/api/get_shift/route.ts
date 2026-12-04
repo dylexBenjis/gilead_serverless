@@ -7,7 +7,7 @@ import { connect_to_mongodb } from "../mongodb";
 import { corsJson, corsPreflight } from "../_cors";
 import { hasAdminSession, requireWorker } from "../_auth";
 import { ShiftModel, forWorker, normalize, shiftStart } from "../_shift";
-import { geocodePostcodes, postcodeKey } from "../_geo";
+import { geocodePostcodes, geocodeShift, postcodeCountry, postcodeKey } from "../_geo";
 import { finishEndedShifts } from "../_shift_lifecycle";
 
 export async function OPTIONS(request: NextRequest) {
@@ -63,10 +63,14 @@ export async function GET(request: NextRequest) {
 async function withCoordinates(shifts: any[]) {
   const missing = shifts.filter((s) => s.shiftLat == null && s.shiftPostCode);
   if (missing.length === 0) return shifts;
-  const found = await geocodePostcodes(missing.map((s) => s.shiftPostCode));
+  const found = await geocodePostcodes(missing.map((s) => s.shiftPostCode)); // UK, in one batch
   const writes = [];
+  let usLookups = 0;
   for (const s of missing) {
-    const c = found.get(postcodeKey(s.shiftPostCode));
+    // US shifts are found by street address, one at a time; a few per request so the list stays fast
+    const us = postcodeCountry(s.shiftPostCode) === "US";
+    if (us && usLookups++ >= 3) continue;
+    const c = us ? await geocodeShift(s.shiftLocation, s.shiftPostCode) : found.get(postcodeKey(s.shiftPostCode));
     if (!c) continue;
     s.shiftLat = c.lat;
     s.shiftLng = c.lng;

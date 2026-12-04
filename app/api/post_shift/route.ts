@@ -6,10 +6,18 @@ import { connect_to_mongodb } from "../mongodb";
 import { corsJson, corsPreflight } from "../_cors";
 import { requireAdminSession } from "../_auth";
 import { ShiftModel } from "../_shift";
-import { geocodePostcode } from "../_geo";
+import { geocodeShift, postcodeCountry } from "../_geo";
 import { describeShiftTime, notifyAllWorkers } from "../_notify";
 import { removeFromNextShifts } from "../_worker_shifts";
 import { cancelShift, finishShift } from "../_shift_lifecycle";
+import { rememberAddress, savedCoords } from "../_addresses";
+
+// Message for an address / postcode the lookup services couldn't find
+function notFound(location: string | undefined, postcode: string) {
+  return postcodeCountry(postcode) === "US"
+    ? `We couldn't find "${location ?? ""}" in ZIP ${postcode}. Check the street number and name (put ward or unit details in Notes).`
+    : `Postcode "${postcode}" wasn't recognised. Check it and try again.`;
+}
 
 const METHODS = "POST, PUT, DELETE, OPTIONS";
 
@@ -26,14 +34,16 @@ export async function POST(request: NextRequest) {
 
     // id is assigned by Mongo, never trust one from the client on create
     const { id, ...rest } = shiftData;
-    // coordinates are always worked out here from the postcode, never taken from the client
+    // coordinates are always worked out here from the postcode (US: the street address), never taken from the client
     const parsedShift = shiftSchema.omit({ id: true, shiftLat: true, shiftLng: true }).parse(rest);
-    const coords = await geocodePostcode(parsedShift.shiftPostCode);
-    if (coords === null) {
-      return corsJson(request, { error: `Postcode "${parsedShift.shiftPostCode}" wasn't recognised. Check it and try again.` }, 400);
-    }
-
     await connect_to_mongodb();
+    // a saved address already has its coordinates; otherwise look it up
+    const coords =
+      (await savedCoords(parsedShift.shiftLocation, parsedShift.shiftPostCode)) ??
+      (await geocodeShift(parsedShift.shiftLocation, parsedShift.shiftPostCode));
+    if (coords === null) {
+      return corsJson(request, { error: notFound(parsedShift.shiftLocation, parsedShift.shiftPostCode) }, 400);
+    }
 
     const newShift = new (ShiftModel())({
       ...parsedShift,
@@ -47,6 +57,12 @@ export async function POST(request: NextRequest) {
       createdAt: new Date().toISOString(),
     });
     await newShift.save();
+    await rememberAddress({
+      location: parsedShift.shiftLocation,
+      postCode: parsedShift.shiftPostCode,
+      client: parsedShift.client,
+      ...(coords ?? {}),
+    });
 
     // Tell workers about it once the admin has their response (sending to everyone can take a moment)
     const where = [parsedShift.client, parsedShift.shiftPostCode].filter(Boolean).join(", ");
@@ -91,16 +107,18 @@ export async function PUT(request: NextRequest) {
     // postcode changed (or re-sent): refresh the coordinates used for distance and clock-in checks
     const update: Record<string, unknown> = { ...editable };
     const unset: Record<string, ""> = {};
+    await connect_to_mongodb();
     if (editable.shiftPostCode) {
-      const coords = await geocodePostcode(editable.shiftPostCode);
+      const coords =
+        (await savedCoords(editable.shiftLocation, editable.shiftPostCode)) ??
+        (await geocodeShift(editable.shiftLocation, editable.shiftPostCode));
       if (coords === null) {
-        return corsJson(request, { error: `Postcode "${editable.shiftPostCode}" wasn't recognised. Check it and try again.` }, 400);
+        return corsJson(request, { error: notFound(editable.shiftLocation, editable.shiftPostCode) }, 400);
       }
       if (coords) Object.assign(update, { shiftLat: coords.lat, shiftLng: coords.lng });
       else Object.assign(unset, { shiftLat: "", shiftLng: "" }); // lookup down: clear stale coords, get_shift refills
     }
 
-    await connect_to_mongodb();
 
     const current: any = await ShiftModel().findById(id).lean();
     if (!current) {
@@ -130,6 +148,10 @@ export async function PUT(request: NextRequest) {
 
     if (!updated) {
       return corsJson(request, { error: "Shift not found" }, 404);
+    }
+    if (editable.shiftPostCode || editable.shiftLocation) {
+      const u: any = updated;
+      await rememberAddress({ location: u.shiftLocation, postCode: u.shiftPostCode, client: u.client, lat: u.shiftLat, lng: u.shiftLng });
     }
 
     // Closing a shift records each worker's result and updates their own lists
